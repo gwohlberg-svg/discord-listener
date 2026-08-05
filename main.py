@@ -13,12 +13,9 @@ import httpx
 import sqlite3
 import os
 from dotenv import load_dotenv
-from apscheduler.schedulers.background import BackgroundScheduler
 from datetime import datetime
 
 load_dotenv()
-
-app = FastAPI(title="Paper Trader Dashboard API")
 
 # Configuration
 AGENTMAIL_TOKEN = os.getenv("AGENTMAIL_TOKEN", "")
@@ -28,8 +25,7 @@ DB_PATH = os.getenv("DB_PATH", "/data/paper.db")
 # Ensure data directory exists
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
-# Initialize scheduler
-scheduler = BackgroundScheduler()
+app = FastAPI(title="Paper Trader Dashboard API")
 
 # ============ Database ============
 
@@ -211,12 +207,16 @@ async def get_config():
         "version": "1.0.0"
     }
 
-# ============ Static Files ============
+# ============ Mount static files ============
 
-@app.get("/")
-async def index():
-    """Serve dashboard"""
-    return FileResponse("static/index.html")
+# Mount static directory for CSS, JS, etc.
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+# Serve the dashboard at root
+@app.get("/", include_in_schema=False)
+async def serve_dashboard():
+    """Serve the main dashboard"""
+    return FileResponse("static/index.html", media_type="text/html")
 
 # ============ Startup/Shutdown ============
 
@@ -226,8 +226,6 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown():
-    if scheduler.running:
-        scheduler.shutdown()
     print("🛑 Backend stopped")
 
 # ============ Main ============
