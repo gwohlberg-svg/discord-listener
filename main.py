@@ -22,8 +22,13 @@ AGENTMAIL_TOKEN = os.getenv("AGENTMAIL_TOKEN", "")
 AGENTMAIL_EMAIL = os.getenv("AGENTMAIL_EMAIL", "clawberger@agentmail.to")
 DB_PATH = os.getenv("DB_PATH", "/data/paper.db")
 
-# Ensure data directory exists
+# Get absolute path to static directory
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+# Ensure directories exist
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+os.makedirs(STATIC_DIR, exist_ok=True)
 
 app = FastAPI(title="Paper Trader Dashboard API")
 
@@ -210,19 +215,34 @@ async def get_config():
 # ============ Mount static files ============
 
 # Mount static directory for CSS, JS, etc.
-app.mount("/static", StaticFiles(directory="static"), name="static")
+if os.path.isdir(STATIC_DIR):
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    print(f"✓ Static files mounted from: {STATIC_DIR}")
+else:
+    print(f"⚠ Static directory not found: {STATIC_DIR}")
+
+# ============ Serve frontend routes ============
 
 # Serve the dashboard at root
 @app.get("/", include_in_schema=False)
 async def serve_dashboard():
     """Serve the main dashboard"""
-    return FileResponse("static/index.html", media_type="text/html")
+    index_path = os.path.join(STATIC_DIR, "index.html")
+    if os.path.exists(index_path):
+        return FileResponse(index_path, media_type="text/html")
+    else:
+        return {"error": f"index.html not found at {index_path}"}
 
 # ============ Startup/Shutdown ============
 
 @app.on_event("startup")
 async def startup():
     print("🚀 Backend starting...")
+    print(f"📁 Static dir: {STATIC_DIR}")
+    print(f"📁 DB path: {DB_PATH}")
+    if os.path.isdir(STATIC_DIR):
+        files = os.listdir(STATIC_DIR)
+        print(f"📄 Files in static/: {files}")
 
 @app.on_event("shutdown")
 async def shutdown():
