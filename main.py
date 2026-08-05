@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-FastAPI backend for paper trader email delivery & cron jobs
-Deployed to Railway, triggered by schedule or webhook
+FastAPI backend for paper trader dashboard, email delivery & cron jobs
+Full-stack deployment to Railway
 """
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional
 import httpx
+import sqlite3
 import os
 from dotenv import load_dotenv
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -15,18 +18,64 @@ from datetime import datetime
 
 load_dotenv()
 
-app = FastAPI(title="Paper Trader Backend")
+app = FastAPI(title="Paper Trader Dashboard API")
 
-# Configuration (from env vars or secrets)
+# Configuration
 AGENTMAIL_TOKEN = os.getenv("AGENTMAIL_TOKEN", "")
 AGENTMAIL_EMAIL = os.getenv("AGENTMAIL_EMAIL", "clawberger@agentmail.to")
-DISCORD_WEBHOOK = os.getenv("DISCORD_WEBHOOK", "")
-PAPER_TRADER_DB = os.getenv("PAPER_TRADER_DB", "")
+DB_PATH = os.getenv("DB_PATH", "/data/paper.db")
+
+# Ensure data directory exists
+os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
 # Initialize scheduler
 scheduler = BackgroundScheduler()
 
+# ============ Database ============
+
+def get_db():
+    """Get database connection"""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    """Initialize database schema"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS positions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            strategy TEXT,
+            shares REAL NOT NULL,
+            entry_price REAL NOT NULL,
+            entry_date TEXT NOT NULL,
+            current_price REAL,
+            stop_price REAL,
+            target_price REAL,
+            status TEXT DEFAULT 'OPEN',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    
+    conn.commit()
+    conn.close()
+
+# Initialize DB on startup
+init_db()
+
 # ============ Models ============
+
+class Position(BaseModel):
+    ticker: str
+    strategy: Optional[str] = None
+    shares: float
+    entry_price: float
+    stop_price: float
+    target_price: float
 
 class EmailPayload(BaseModel):
     recipient: str
@@ -36,33 +85,91 @@ class EmailPayload(BaseModel):
 
 class TradeUpdate(BaseModel):
     ticker: str
-    action: str  # "open", "close", "update"
+    action: str
     price: float
-    shares: Optional[int] = None
+    shares: Optional[float] = None
 
 # ============ API Endpoints ============
 
 @app.get("/health")
 async def health():
-    """Health check for Railway deployment"""
+    """Health check"""
     return {"status": "ok", "timestamp": datetime.now().isoformat()}
 
-@app.post("/email/send")
+@app.get("/api/positions")
+async def get_positions():
+    """Get all open positions"""
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM positions WHERE status='OPEN' ORDER BY entry_date DESC")
+        positions = [dict(row) for row in cursor.fetchall()]
+        conn.close()
+        return {"positions": positions}
+    except Exception as e:
+        return {"error": str(e), "positions": []}
+
+@app.post("/api/positions")
+async def create_position(position: Position):
+    """Create a new position"""
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        INSERT INTO positions 
+        (ticker, strategy, shares, entry_price, stop_price, target_price, entry_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (position.ticker, position.strategy, position.shares, position.entry_price, 
+          position.stop_price, position.target_price, datetime.now().isoformat()))
+    
+    conn.commit()
+    pos_id = cursor.lastrowid
+    conn.close()
+    
+    return {"id": pos_id, "status": "created"}
+
+@app.delete("/api/positions/{pos_id}")
+async def close_position(pos_id: int):
+    """Close a position"""
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE positions SET status='CLOSED', updated_at=? WHERE id=?",
+                   (datetime.now().isoformat(), pos_id))
+    conn.commit()
+    conn.close()
+    return {"status": "closed"}
+
+@app.get("/api/stats")
+async def get_stats():
+    """Get portfolio stats"""
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT COUNT(*) as open_count FROM positions WHERE status='OPEN'")
+        open_positions = cursor.fetchone()['open_count']
+        
+        cursor.execute("SELECT SUM(shares * entry_price) as total_invested FROM positions WHERE status='OPEN'")
+        row = cursor.fetchone()
+        total_invested = row['total_invested'] or 0 if row else 0
+        
+        conn.close()
+        
+        return {
+            "open_positions": open_positions,
+            "total_invested": round(float(total_invested), 2),
+            "timestamp": datetime.now().isoformat()
+        }
+    except Exception as e:
+        return {"error": str(e), "open_positions": 0, "total_invested": 0}
+
+@app.post("/api/email/send")
 async def send_email(payload: EmailPayload, background_tasks: BackgroundTasks):
-    """
-    Send email via AgentMail API
-    """
+    """Send email via AgentMail"""
     if not AGENTMAIL_TOKEN:
         raise HTTPException(status_code=500, detail="AgentMail token not configured")
     
-    background_tasks.add_task(
-        _send_email_task,
-        payload.recipient,
-        payload.subject,
-        payload.body,
-        payload.html
-    )
-    
+    background_tasks.add_task(_send_email_task, payload.recipient, payload.subject, payload.body, payload.html)
     return {"status": "queued", "recipient": payload.recipient}
 
 async def _send_email_task(recipient: str, subject: str, body: str, html: Optional[str]):
@@ -96,67 +203,32 @@ async def _send_email_task(recipient: str, subject: str, body: str, html: Option
     except Exception as e:
         print(f"✗ Email send failed: {e}")
 
-@app.post("/trades/update")
-async def update_trade(update: TradeUpdate):
-    """
-    Webhook for trade updates (manual or from paper trader)
-    """
+@app.get("/api/config")
+async def get_config():
+    """Get public config"""
     return {
-        "status": "recorded",
-        "ticker": update.ticker,
-        "action": update.action
+        "app_name": "Paper Trader Dashboard",
+        "version": "1.0.0"
     }
 
-@app.get("/trades/status")
-async def get_trades_status():
-    """
-    Get current open positions & P&L summary
-    """
-    # TODO: Query paper.db and return summary
-    return {
-        "open_positions": 0,
-        "total_pnl": 0,
-        "timestamp": datetime.now().isoformat()
-    }
+# ============ Static Files ============
 
-# ============ Scheduled Jobs ============
-
-async def daily_email_digest():
-    """
-    Run daily at 7 AM MDT - send portfolio summary email
-    """
-    print(f"[{datetime.now()}] Running daily digest...")
-    # TODO: Generate digest from paper.db
-    # TODO: Send via send_email()
-
-async def weekly_analysis():
-    """
-    Run Friday at 7 AM MDT - send trade analysis
-    """
-    print(f"[{datetime.now()}] Running weekly analysis...")
-    # TODO: Run trade_analyzer.py
-    # TODO: Send results via email
-
-def start_scheduler():
-    """Initialize background scheduler with cron jobs"""
-    # TODO: Configure actual cron times from Railway env
-    # scheduler.add_job(daily_email_digest, 'cron', hour=7, minute=0, timezone='America/Edmonton')
-    # scheduler.add_job(weekly_analysis, 'cron', day_of_week=4, hour=7, minute=0, timezone='America/Edmonton')
-    # scheduler.start()
-    print("Scheduler configured (jobs commented until Railway secrets are set)")
+@app.get("/")
+async def index():
+    """Serve dashboard"""
+    return FileResponse("static/index.html")
 
 # ============ Startup/Shutdown ============
 
 @app.on_event("startup")
 async def startup():
-    print("Backend starting...")
-    start_scheduler()
+    print("🚀 Backend starting...")
 
 @app.on_event("shutdown")
 async def shutdown():
     if scheduler.running:
         scheduler.shutdown()
-    print("Backend stopped")
+    print("🛑 Backend stopped")
 
 # ============ Main ============
 

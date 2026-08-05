@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Paper Trader Dashboard</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        
+        header {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 30px;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+        }
+        
+        h1 {
+            color: #333;
+            margin-bottom: 10px;
+        }
+        
+        .status {
+            display: flex;
+            gap: 30px;
+            margin-top: 20px;
+        }
+        
+        .stat {
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .stat-label {
+            color: #999;
+            font-size: 14px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        
+        .stat-value {
+            color: #667eea;
+            font-size: 28px;
+            font-weight: 700;
+            margin-top: 5px;
+        }
+        
+        .positions-section {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+        }
+        
+        h2 {
+            color: #333;
+            margin-bottom: 20px;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 10px;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        
+        th {
+            background: #f5f5f5;
+            padding: 15px;
+            text-align: left;
+            font-weight: 600;
+            color: #333;
+            border-bottom: 2px solid #ddd;
+        }
+        
+        td {
+            padding: 15px;
+            border-bottom: 1px solid #eee;
+        }
+        
+        tr:hover {
+            background: #f9f9f9;
+        }
+        
+        .ticker {
+            font-weight: 700;
+            color: #667eea;
+        }
+        
+        .positive {
+            color: #10b981;
+        }
+        
+        .negative {
+            color: #ef4444;
+        }
+        
+        .empty-state {
+            text-align: center;
+            padding: 40px;
+            color: #999;
+        }
+        
+        .loading {
+            text-align: center;
+            padding: 40px;
+            color: #667eea;
+        }
+        
+        button {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: 600;
+            transition: background 0.2s;
+        }
+        
+        button:hover {
+            background: #764ba2;
+        }
+        
+        .close-btn {
+            background: #ef4444;
+        }
+        
+        .close-btn:hover {
+            background: #dc2626;
+        }
+        
+        .timestamp {
+            font-size: 12px;
+            color: #999;
+            margin-top: 20px;
+            padding-top: 20px;
+            border-top: 1px solid #eee;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🚀 Paper Trader Dashboard</h1>
+            <p style="color: #999; margin-top: 5px;">Real-time portfolio tracking on Railway</p>
+            
+            <div class="status" id="stats">
+                <div class="stat">
+                    <span class="stat-label">Open Positions</span>
+                    <span class="stat-value" id="open-positions">-</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">Total Invested</span>
+                    <span class="stat-value" id="total-invested">-</span>
+                </div>
+            </div>
+        </header>
+        
+        <div class="positions-section">
+            <h2>📊 Active Positions</h2>
+            <div id="positions-container">
+                <div class="loading">Loading positions...</div>
+            </div>
+            <div class="timestamp" id="last-updated"></div>
+        </div>
+    </div>
+    
+    <script>
+        const API_URL = '/api';
+        
+        async function loadPositions() {
+            try {
+                const res = await fetch(`${API_URL}/positions`);
+                const data = await res.json();
+                
+                const positions = data.positions || [];
+                const container = document.getElementById('positions-container');
+                
+                if (positions.length === 0) {
+                    container.innerHTML = '<div class="empty-state">No open positions</div>';
+                    return;
+                }
+                
+                let html = '<table><thead><tr>';
+                html += '<th>Ticker</th><th>Strategy</th><th>Shares</th><th>Entry</th><th>Stop</th><th>Target</th><th>P&L %</th><th>Action</th>';
+                html += '</tr></thead><tbody>';
+                
+                positions.forEach(pos => {
+                    const entry = parseFloat(pos.entry_price);
+                    const current = parseFloat(pos.current_price) || entry;
+                    const pnl = ((current - entry) / entry * 100).toFixed(2);
+                    const pnlClass = pnl >= 0 ? 'positive' : 'negative';
+                    
+                    html += `<tr>
+                        <td class="ticker">${pos.ticker}</td>
+                        <td>${pos.strategy || '-'}</td>
+                        <td>${pos.shares}</td>
+                        <td>$${entry.toFixed(2)}</td>
+                        <td>$${(pos.stop_price || 0).toFixed(2)}</td>
+                        <td>$${(pos.target_price || 0).toFixed(2)}</td>
+                        <td class="${pnlClass}">${pnl}%</td>
+                        <td><button class="close-btn" onclick="closePosition(${pos.id})">Close</button></td>
+                    </tr>`;
+                });
+                
+                html += '</tbody></table>';
+                container.innerHTML = html;
+            } catch (e) {
+                document.getElementById('positions-container').innerHTML = 
+                    `<div class="empty-state">Error loading positions: ${e.message}</div>`;
+            }
+        }
+        
+        async function loadStats() {
+            try {
+                const res = await fetch(`${API_URL}/stats`);
+                const data = await res.json();
+                
+                document.getElementById('open-positions').textContent = data.open_positions || 0;
+                document.getElementById('total-invested').textContent = '$' + (data.total_invested || 0).toFixed(2);
+                document.getElementById('last-updated').textContent = 'Last updated: ' + new Date().toLocaleString();
+            } catch (e) {
+                console.error('Error loading stats:', e);
+            }
+        }
+        
+        async function closePosition(id) {
+            if (!confirm('Close this position?')) return;
+            
+            try {
+                const res = await fetch(`${API_URL}/positions/${id}`, { method: 'DELETE' });
+                if (res.ok) {
+                    loadPositions();
+                    loadStats();
+                }
+            } catch (e) {
+                alert('Error closing position: ' + e.message);
+            }
+        }
+        
+        // Load on startup and refresh every 30 seconds
+        loadPositions();
+        loadStats();
+        setInterval(() => { loadPositions(); loadStats(); }, 30000);
+    </script>
+</body>
+</html>
